@@ -10,6 +10,9 @@ let package = Package(
         .executable(name: "caffeinate-metad", targets: ["CaffeinateDaemon"]),
         // The menu-bar app's executable. scripts/build-app.sh wraps it in Caffeinate Meta.app.
         .executable(name: "caffeinate-meta-menubar", targets: ["CaffeinateMenuBar"]),
+        // The privileged LaunchDaemon for lid-closed mode. Only runs as root, from a
+        // Developer ID-signed release build; see App/README.md.
+        .executable(name: "caffeinate-meta-helper", targets: ["CaffeinateHelper"]),
         .library(name: "CaffeinateCore", targets: ["CaffeinateCore"]),
     ],
     dependencies: [
@@ -18,7 +21,7 @@ let package = Package(
     targets: [
         .target(
             name: "CaffeinateCore",
-            linkerSettings: [.linkedFramework("IOKit")]
+            linkerSettings: [.linkedFramework("IOKit"), .linkedFramework("Security")]
         ),
         .executableTarget(
             name: "CaffeinateDaemon",
@@ -35,6 +38,10 @@ let package = Package(
             name: "CaffeinateMenuBar",
             dependencies: ["CaffeinateCore"],
             linkerSettings: [.linkedFramework("AppKit"), .linkedFramework("ServiceManagement")]
+        ),
+        .executableTarget(
+            name: "CaffeinateHelper",
+            dependencies: ["CaffeinateCore"]
         ),
         .testTarget(
             name: "CaffeinateCoreTests",

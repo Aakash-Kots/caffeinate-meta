@@ -26,6 +26,8 @@ jobs:
         run: SKIP_BUILD=1 scripts/e2e.sh release
       - name: End to end, release (menu-bar app bundle)
         run: scripts/e2e-app.sh release
+      - name: Disk image (build and check contents, signature, no secrets)
+        run: SKIP_BUILD=1 scripts/package-dmg.sh
       - name: Upload self-test report and menu drawings
         if: always()
         uses: actions/upload-artifact@v4

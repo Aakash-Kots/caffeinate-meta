@@ -1,0 +1,52 @@
+{
+  "hooks" : {
+    "AfterAgent" : [
+      {
+        "hooks" : [
+          {
+            "command" : "caffeinate-meta hook gemini",
+            "name" : "caffeinate-meta",
+            "timeout" : 5000,
+            "type" : "command"
+          }
+        ]
+      }
+    ],
+    "AfterTool" : [
+      {
+        "hooks" : [
+          {
+            "command" : "caffeinate-meta hook gemini",
+            "name" : "caffeinate-meta",
+            "timeout" : 5000,
+            "type" : "command"
+          }
+        ]
+      }
+    ],
+    "BeforeAgent" : [
+      {
+        "hooks" : [
+          {
+            "command" : "caffeinate-meta hook gemini",
+            "name" : "caffeinate-meta",
+            "timeout" : 5000,
+            "type" : "command"
+          }
+        ]
+      }
+    ],
+    "SessionEnd" : [
+      {
+        "hooks" : [
+          {
+            "command" : "caffeinate-meta hook gemini",
+            "name" : "caffeinate-meta",
+            "timeout" : 5000,
+            "type" : "command"
+          }
+        ]
+      }
+    ]
+  }
+}

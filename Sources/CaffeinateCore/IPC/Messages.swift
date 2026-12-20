@@ -95,6 +95,10 @@ public struct ServiceStatus: Sendable, Codable, Equatable {
     public var pausedUntil: Date?
     /// The service's process id. Added in 0.2; older services omit it.
     public var servicePID: Int32?
+    /// True when `power` and `thermal` include a test simulation (`CAFFEINATE_META_SIMULATE_POWER`). Added in 0.3.
+    public var powerSimulated: Bool?
+    /// True while the privileged helper has system sleep turned off for lid-closed mode. Added in 0.3.
+    public var systemSleepDisabled: Bool?
 
     public init(
         decision: WakeDecision,
@@ -107,7 +111,9 @@ public struct ServiceStatus: Sendable, Codable, Equatable {
         thermal: ThermalLevel,
         updatedAt: Date,
         pausedUntil: Date? = nil,
-        servicePID: Int32? = nil
+        servicePID: Int32? = nil,
+        powerSimulated: Bool? = nil,
+        systemSleepDisabled: Bool? = nil
     ) {
         self.decision = decision
         self.assertionHeld = assertionHeld
@@ -120,6 +126,8 @@ public struct ServiceStatus: Sendable, Codable, Equatable {
         self.updatedAt = updatedAt
         self.pausedUntil = pausedUntil
         self.servicePID = servicePID
+        self.powerSimulated = powerSimulated
+        self.systemSleepDisabled = systemSleepDisabled
     }
 }
 

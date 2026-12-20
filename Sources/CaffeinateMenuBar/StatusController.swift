@@ -1,6 +1,5 @@
 import AppKit
 import CaffeinateCore
-import ServiceManagement
 
 /// The status item and its menu. Polls the service every 2 seconds, turns the
 /// answer into a `MenuPresentation` (pure, in CaffeinateCore) and renders it.
@@ -15,6 +14,9 @@ final class StatusController: NSObject, NSMenuDelegate {
         static let pause = "pause"
         static let lidClosed = "lid-closed"
         static let loginItem = "login-item"
+        static let hooks = "agent-hooks"
+        static let notice = "notice"
+        static func hook(_ agent: HookAgent) -> String { "hooks:\(agent.rawValue)" }
         static let copyStatus = "copy-status"
         static let quit = "quit"
         static func hold(_ id: String) -> String { "hold:\(id)" }
@@ -27,10 +29,16 @@ final class StatusController: NSObject, NSMenuDelegate {
     let catalog: AgentCatalog
     let supervisor: ServiceSupervisor
     let configurationError: String?
+    let loginItem: LoginItemControlling
+    let helperDaemon: HelperDaemonControlling
 
     private(set) var connection: ServiceConnection = .starting
     private(set) var presentation: MenuPresentation
     private(set) var lastActionError: String?
+    /// One-off message after a successful setup action, e.g. "run /hooks in Codex".
+    private(set) var notice: String?
+    private(set) var helperAvailability: HelperAvailability = .notBundled
+    private(set) var hookRows: [HookMenuRow] = []
     private(set) var isMenuOpen = false
     /// Called once the menu is on screen. Used by the self-test to capture it.
     var onMenuOpened: ((NSMenu) -> Void)?
@@ -38,11 +46,20 @@ final class StatusController: NSObject, NSMenuDelegate {
     private let socketQueue = DispatchQueue(label: "caffeinate-meta.menubar.socket")
     private var timer: Timer?
 
-    init(socketPath: String, catalog: AgentCatalog, supervisor: ServiceSupervisor, configurationError: String?) {
+    init(
+        socketPath: String,
+        catalog: AgentCatalog,
+        supervisor: ServiceSupervisor,
+        configurationError: String?,
+        loginItem: LoginItemControlling,
+        helperDaemon: HelperDaemonControlling
+    ) {
         self.socketPath = socketPath
         self.catalog = catalog
         self.supervisor = supervisor
         self.configurationError = configurationError
+        self.loginItem = loginItem
+        self.helperDaemon = helperDaemon
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         self.presentation = MenuPresentation.make(.starting, now: Date(), catalog: catalog)
         super.init()
@@ -53,6 +70,7 @@ final class StatusController: NSObject, NSMenuDelegate {
         menu.autoenablesItems = false
         menu.delegate = self
         statusItem.menu = menu
+        refreshSetupState()
         supervisor.onRetryDue = { [weak self] in
             Task { await self?.refresh() }
         }
@@ -121,7 +139,7 @@ final class StatusController: NSObject, NSMenuDelegate {
     // MARK: - Rendering
 
     func render() {
-        presentation = MenuPresentation.make(connection, now: Date(), catalog: catalog)
+        presentation = MenuPresentation.make(connection, now: Date(), catalog: catalog, helper: helperAvailability)
         if let button = statusItem.button {
             let image = NSImage(systemSymbolName: presentation.symbolName, accessibilityDescription: presentation.headline)
             image?.isTemplate = true
@@ -142,6 +160,7 @@ final class StatusController: NSObject, NSMenuDelegate {
         if let detail = p.detail { menu.addItem(info(detail, id: ItemID.detail)) }
         if let environment = p.environment { menu.addItem(info(environment, id: ItemID.environment)) }
         if let error = lastActionError { menu.addItem(info("Last action failed: \(error)", id: "action-error")) }
+        if let notice { menu.addItem(info(notice, id: ItemID.notice)) }
 
         if !p.agents.isEmpty {
             menu.addItem(.separator())
@@ -175,19 +194,35 @@ final class StatusController: NSObject, NSMenuDelegate {
         pause.isEnabled = p.actionsEnabled
         menu.addItem(pause)
 
-        let lid = NSMenuItem(title: p.lidClosedTitle, action: nil, keyEquivalent: "")
-        lid.identifier = NSUserInterfaceItemIdentifier(ItemID.lidClosed)
-        lid.isEnabled = false
-        lid.state = .off
-        lid.toolTip = p.lidClosedNote
-        if #available(macOS 14.4, *) { lid.subtitle = p.lidClosedNote }
+        let lid = action(p.lidClosed.title, id: ItemID.lidClosed, selector: #selector(lidClosedClicked))
+        lid.isEnabled = p.lidClosed.enabled
+        lid.state = p.lidClosed.checked ? .on : .off
+        lid.toolTip = p.lidClosed.note
+        if #available(macOS 14.4, *) { lid.subtitle = p.lidClosed.note }
         menu.addItem(lid)
 
         menu.addItem(.separator())
-        if let loginTitle = loginItemTitle {
-            let login = action(loginTitle.title, id: ItemID.loginItem, selector: #selector(toggleLoginItem))
-            login.state = loginTitle.on ? .on : .off
-            menu.addItem(login)
+        let hooks = NSMenuItem(title: "Agent Hooks", action: nil, keyEquivalent: "")
+        hooks.identifier = NSUserInterfaceItemIdentifier(ItemID.hooks)
+        hooks.toolTip = "Let agents tell caffeinate-meta exactly when a turn starts and ends"
+        let hooksMenu = NSMenu()
+        hooksMenu.autoenablesItems = false
+        for row in hookRows {
+            let item = action(row.title, id: ItemID.hook(row.agent), selector: #selector(hookClicked(_:)))
+            item.representedObject = row.agent.rawValue
+            item.isEnabled = row.enabled
+            item.state = row.checked ? .on : .off
+            item.toolTip = row.note
+            if #available(macOS 14.4, *) { item.subtitle = row.note }
+            hooksMenu.addItem(item)
+        }
+        hooks.submenu = hooksMenu
+        menu.addItem(hooks)
+        if let login = LoginItemPresentation.make(loginItem.state) {
+            let item = action(login.title, id: ItemID.loginItem, selector: #selector(toggleLoginItem))
+            item.state = login.checked ? .on : .off
+            item.toolTip = login.note
+            menu.addItem(item)
         }
         let copy = action("Copy Status as JSON", id: ItemID.copyStatus, selector: #selector(copyStatus))
         copy.isEnabled = p.actionsEnabled
@@ -221,6 +256,7 @@ final class StatusController: NSObject, NSMenuDelegate {
 
     func menuWillOpen(_ menu: NSMenu) {
         guard menu === self.menu else { return }
+        refreshSetupState()
         rebuildMenu()
         isMenuOpen = true
         if let onMenuOpened {
@@ -234,6 +270,7 @@ final class StatusController: NSObject, NSMenuDelegate {
     func menuDidClose(_ menu: NSMenu) {
         guard menu === self.menu else { return }
         isMenuOpen = false
+        notice = nil
         rebuildMenu()
     }
 
@@ -269,24 +306,89 @@ final class StatusController: NSObject, NSMenuDelegate {
         NSApp.terminate(nil)
     }
 
-    // MARK: - Login item
+    // MARK: - Setup: login item, agent hooks, lid-closed helper
 
-    /// `nil` when the app isn't running from a bundle, where a login item makes no sense.
-    private var loginItemTitle: (title: String, on: Bool)? {
-        guard Bundle.main.bundleIdentifier != nil else { return nil }
-        switch SMAppService.mainApp.status {
-        case .enabled: return ("Start at Login", true)
-        case .requiresApproval: return ("Start at Login (approve in System Settings)", false)
-        default: return ("Start at Login", false)
+    /// Re-reads the helper's registration and the agents' settings files. Cheap; done
+    /// when the menu opens and after each setup action, not on every poll.
+    func refreshSetupState() {
+        let availability = helperDaemon.availability
+        if availability != helperAvailability {
+            helperAvailability = availability
+            presentation = MenuPresentation.make(connection, now: Date(), catalog: catalog, helper: availability)
+        }
+        let environment = ProcessInfo.processInfo.environment
+        hookRows = HookAgent.allCases.map { agent in
+            let status: Result<HookSetup.Status, HookSetupFailure>
+            do {
+                status = .success(try HookSetup(agent: agent, environment: environment).status())
+            } catch {
+                status = .failure(HookSetupFailure("\(error)"))
+            }
+            return HookMenuRow.make(agent: agent, status: status, home: environment["HOME"])
         }
     }
 
-    @objc func toggleLoginItem() {
+    /// The CLI the hooks run: the one next to this executable (inside the .app, or in `.build/<config>`).
+    static func hookCLI() -> String? {
+        guard let executable = Bundle.main.executableURL else { return nil }
+        let cli = executable.deletingLastPathComponent().appendingPathComponent("caffeinate-meta")
+        return FileManager.default.isExecutableFile(atPath: cli.path) ? cli.path : nil
+    }
+
+    @objc func hookClicked(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let agent = HookAgent(rawValue: raw),
+              let row = hookRows.first(where: { $0.agent == agent }) else { return }
+        let setup = HookSetup(agent: agent)
         do {
-            if SMAppService.mainApp.status == .enabled {
-                try SMAppService.mainApp.unregister()
+            switch row.action {
+            case .install:
+                guard let cli = Self.hookCLI() else {
+                    throw HookSetupFailure("caffeinate-meta (the CLI) isn't next to the app, so there's nothing for hooks to run")
+                }
+                try setup.install(cli: cli)
+                notice = "\(agent.displayName) hooks added. \(agent.afterInstallNote)"
+            case .remove:
+                try setup.uninstall()
+                notice = "\(agent.displayName) hooks removed."
+            case .none:
+                return
+            }
+            lastActionError = nil
+        } catch let failure as HookSetupFailure {
+            lastActionError = failure.message
+        } catch {
+            lastActionError = "\(error)"
+        }
+        refreshSetupState()
+        rebuildMenu()
+    }
+
+    @objc func lidClosedClicked() {
+        switch presentation.lidClosed.action {
+        case .installHelper:
+            do {
+                try helperDaemon.register()
+                lastActionError = nil
+                notice = "Helper added. Allow it in System Settings › General › Login Items."
+            } catch {
+                lastActionError = "Lid-closed helper: \(error.localizedDescription)"
+            }
+        case .openLoginItemsSettings:
+            helperDaemon.openLoginItemsSettings()
+        case .none:
+            return
+        }
+        refreshSetupState()
+        rebuildMenu()
+    }
+
+    @objc func toggleLoginItem() {
+        guard let login = LoginItemPresentation.make(loginItem.state) else { return }
+        do {
+            if login.clickUnregisters {
+                try loginItem.unregister()
             } else {
-                try SMAppService.mainApp.register()
+                try loginItem.register()
             }
             lastActionError = nil
         } catch {

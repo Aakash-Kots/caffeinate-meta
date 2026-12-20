@@ -54,9 +54,10 @@ public struct MenuPresentation: Sendable, Equatable {
     public var manualHoldTitle: String
     public var isPaused: Bool
     public var pauseTitle: String
-    /// Lid-closed mode needs the stage 2 privileged helper, which isn't built.
-    public var lidClosedTitle: String
-    public var lidClosedNote: String
+    /// Lid-closed mode, which needs the privileged helper.
+    public var lidClosed: LidClosedPresentation
+    public var lidClosedTitle: String { lidClosed.title }
+    public var lidClosedNote: String { lidClosed.note }
     /// Tooltip for the status item.
     public var tooltip: String
 
@@ -64,18 +65,23 @@ public struct MenuPresentation: Sendable, Equatable {
     public static let manualHoldID = "menu-bar"
     public static let manualHoldDuration: TimeInterval = 60 * 60
 
-    public static func make(_ connection: ServiceConnection, now: Date, catalog: AgentCatalog = .builtIn) -> MenuPresentation {
+    public static func make(
+        _ connection: ServiceConnection,
+        now: Date,
+        catalog: AgentCatalog = .builtIn,
+        helper: HelperAvailability = .notBundled
+    ) -> MenuPresentation {
         switch connection {
         case .starting:
-            return unavailable(headline: "Starting the service…", detail: nil)
+            return unavailable(headline: "Starting the service…", detail: nil, helper: helper)
         case .unavailable(let why):
-            return unavailable(headline: "Service not running", detail: why)
+            return unavailable(headline: "Service not running", detail: why, helper: helper)
         case .connected(let status):
-            return connected(status, now: now, catalog: catalog)
+            return connected(status, now: now, catalog: catalog, helper: helper)
         }
     }
 
-    private static func unavailable(headline: String, detail: String?) -> MenuPresentation {
+    private static func unavailable(headline: String, detail: String?, helper: HelperAvailability) -> MenuPresentation {
         MenuPresentation(
             icon: .unavailable,
             symbolName: "cup.and.saucer",
@@ -89,16 +95,12 @@ public struct MenuPresentation: Sendable, Equatable {
             manualHoldTitle: "Keep Awake for 1 Hour",
             isPaused: false,
             pauseTitle: "Pause for 1 Hour",
-            lidClosedTitle: lidClosedTitle,
-            lidClosedNote: lidClosedNote,
+            lidClosed: .make(helper, systemSleepDisabled: nil),
             tooltip: "caffeinate-meta: \(headline.lowercased())"
         )
     }
 
-    private static let lidClosedTitle = "Keep Running with Lid Closed"
-    private static let lidClosedNote = "Needs the privileged helper, which isn't available yet"
-
-    private static func connected(_ status: ServiceStatus, now: Date, catalog: AgentCatalog) -> MenuPresentation {
+    private static func connected(_ status: ServiceStatus, now: Date, catalog: AgentCatalog, helper: HelperAvailability) -> MenuPresentation {
         let pausedUntil = status.pausedUntil.flatMap { $0 > now ? $0 : nil }
         let icon: Icon
         let headline: String
@@ -141,7 +143,8 @@ public struct MenuPresentation: Sendable, Equatable {
             symbolName: symbol,
             headline: headline,
             detail: status.decision.reason,
-            environment: "\(status.power.summary.capitalizedFirst) · lid \(status.lid.summary) · thermal \(status.thermal)",
+            environment: "\(status.power.summary.capitalizedFirst) · lid \(status.lid.summary) · thermal \(status.thermal)"
+                + (status.powerSimulated == true ? " (simulated)" : ""),
             agents: agents,
             holds: holds,
             actionsEnabled: true,
@@ -149,8 +152,7 @@ public struct MenuPresentation: Sendable, Equatable {
             manualHoldTitle: manualTitle,
             isPaused: pausedUntil != nil,
             pauseTitle: pausedUntil == nil ? "Pause for 1 Hour" : "Resume",
-            lidClosedTitle: lidClosedTitle,
-            lidClosedNote: lidClosedNote,
+            lidClosed: .make(helper, systemSleepDisabled: status.systemSleepDisabled),
             tooltip: "caffeinate-meta: \(headline.lowercased()) (\(status.decision.reason))"
         )
     }

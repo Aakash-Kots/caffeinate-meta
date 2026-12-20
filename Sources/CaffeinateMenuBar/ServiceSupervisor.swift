@@ -26,6 +26,9 @@ final class ServiceSupervisor {
     private(set) var lastExit: String?
     private(set) var lastLaunchError: String?
 
+    /// Added to the service's environment, e.g. `CAFFEINATE_META_HELPER=1`.
+    var extraEnvironment: [String: String] = [:]
+
     init(daemonURL: URL?, logURL: URL) {
         self.daemonURL = daemonURL
         self.logURL = logURL
@@ -73,6 +76,7 @@ final class ServiceSupervisor {
         process.executableURL = daemonURL
         var environment = ProcessInfo.processInfo.environment
         environment[Paths.parentPIDVariable] = String(getpid())
+        for (key, value) in extraEnvironment { environment[key] = value }
         process.environment = environment
         process.standardInput = FileHandle.nullDevice
         let log = openLog()

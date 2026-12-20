@@ -91,21 +91,40 @@ The app is only a socket client plus a supervisor. All sleep decisions stay in t
 
 `caffeinate-meta-menubar --self-test <dir>` runs the real app against a real service it starts. It clicks the real menu items, opens the real menu from the status item, kills the service with SIGKILL to check the restart, and checks `pmset -g assertions` after each step. It refuses to run without `CAFFEINATE_META_SOCKET` and `CAFFEINATE_META_CONFIG`, so it can't touch a real install. `scripts/e2e-app.sh` runs it and then checks the app's quit and crash paths from outside.
 
-Screen Recording permission would be needed to capture the menu's real pixels, because the window server draws menus. So the self-test saves *drawings* of the live `NSMenu` and the status item's image (labelled as such), and separately checks that the real menu window appeared on screen.
+Screen Recording permission would be needed to capture the menu's real pixels from outside, because the window server composites menus. So the self-test saves *drawings* of the live `NSMenu` and the status item's image (labelled as such), and separately checks that the real menu window appeared on screen.
 
-## Stage 2: lid closed (planned, not built)
+`--record-demo <dir>` (run by `scripts/record-demo.sh`) captures the app's own windows from inside the process instead: the status item's window and, while it's open, the menu's `NSPopupMenuWindow`, via `cacheDisplay`. That needs no permission and can't capture anything outside the app. The parts the window server draws (the menu bar, the menu's blurred material) come out transparent and are replaced by plain panels. `scripts/record-terminal.py` records a real shell session using the CLI in a pseudo-terminal (asciicast v2) and renders it to video. Recordings go to `.context/recordings/`, which isn't committed.
+
+## Stage 2: lid closed (built; needs a Developer ID to run)
 
 ```
 caffeinate-meta.app
 ├── Contents/MacOS/caffeinate-meta-helper    root helper, registered with SMAppService.daemon
-└── Contents/Library/LaunchDaemons/…plist    helper's launchd job (BundleProgram)
+└── Contents/Library/LaunchDaemons/io.github.aakash-kots.caffeinate-meta.helper.plist
 ```
 
-The helper exposes one XPC call, `setSleepDisabled(Bool)`, checks the caller's code signature, and **turns sleep back on** when:
-- the service's XPC connection drops (crash, quit, update);
-- the helper starts (covers a reboot or panic while it was on);
-- no renewal has arrived within a few minutes (watchdog).
+The helper (`Sources/CaffeinateHelper`) exposes one XPC call, `setSleepDisabled(_:lease:)`, and runs `pmset disablesleep` through `PmsetBackend`. The decision is the pure `SleepGuard`: sleep is off only while a connected client holds an unexpired lease. It **turns sleep back on** when:
+- the helper starts, before it accepts connections (covers a reboot, panic or kill while it was on);
+- a client's XPC connection drops (crash, quit, update);
+- a client's lease runs out: at most 10 minutes, and the service renews with 2-minute leases every 30 seconds (`HelperRenewal`), so a hung service loses it within 2 minutes;
+- the helper gets SIGTERM (launchd stopping it).
 
-The policy already decides `disableSystemSleep` with the battery and thermal guards, and `status --json` reports it. Today the service logs that lid-closed mode "needs the privileged helper" and keeps holding only the lid-open assertion; the menu shows **Keep Running with Lid Closed** disabled. Stage 2 only adds the code that acts on the decision. Shipping it needs an Apple Developer ID (`SMAppService.daemon` and the XPC code-signature check don't work with ad-hoc signing) and testing on a real Mac with `sudo`, which tests and CI must never do.
+Who may connect: the helper sets an XPC code-signing requirement of an Apple-issued Developer ID with **its own team id**, and identifier `io.github.aakash-kots.caffeinate-meta.service` or the app's (`HelperIdentity`). The service only creates a client when the app started it with `CAFFEINATE_META_HELPER=1` and the service itself has a valid team id. The helper refuses to run at all if it's a debug build, isn't root, or has no team id; `caffeinate-meta-helper --check` prints which of those apply and changes nothing.
 
-What is verified today without touching `pmset`: `WakePolicyTests` covers every lid-closed rule (AC, battery spare charge, heat, pause), and `scripts/e2e.sh` turns lid-closed mode on against the real service and checks that `decision.disableSystemSleep` is true, the log says it needs the helper, and `pmset -g` still shows `SleepDisabled 0`.
+The app reads the helper's registration with `SMAppService.daemon` and the menu offers what fits (`LidClosedPresentation`):
+
+| State | Menu |
+|---|---|
+| Not in a bundle, or the helper isn't in it | **Keep Running with Lid Closed** disabled: needs the app and its helper |
+| Signed ad hoc (no team id) | Disabled: needs the Developer ID-signed build |
+| Not registered | **Set Up Lid-Closed Mode…** registers it |
+| Waiting for approval | **Allow Lid-Closed Helper…** opens Login Items settings |
+| Ready | **Keep Running with Lid Closed**, checked while sleep is off; turned on with `"wake": {"lidClosedMode": true}` |
+
+What is verified without a Developer ID or root: `HelperTests` (SleepGuard leases, watchdog, disconnect and startup reset; renewal timing; availability for every registration state; the code-signing requirement string; and the real XPC listener and client over an anonymous connection with a fake power backend: unauthenticated callers refused, sleep turned back on at startup, on disconnect, on lease expiry, on a failed reset and on shutdown), the menu walking through setup → approval → ready against a file-backed fake registration in the app self-test, `scripts/e2e.sh` turning lid-closed mode on against the real service (decision on, log says the helper isn't installed, `systemSleepDisabled` absent, `pmset -g` still `SleepDisabled 0`), and the real helper binary's `--check` and refusal to run (exit 78 debug, 77 not root). The ad-hoc app reports itself as unsigned, so the real helper is never registered.
+
+**Not verified:** registering the helper with `SMAppService.daemon`, the user's approval, the XPC signature check passing for a real Developer ID, `pmset disablesleep` running as root, and a real lid close. Those need a Developer ID-signed, notarized build (`SIGN_IDENTITY="Developer ID Application: …" scripts/build-app.sh`) and a person at a Mac, and tests and CI must never run them. Until then nothing in the shipped app can change `disablesleep`.
+
+## Testing power conditions without unplugging
+
+`CAFFEINATE_META_SIMULATE_POWER=<file.json>` makes the service read battery and heat from a file, e.g. `{"source": "battery", "batteryPercent": 5, "thermal": "critical"}`, re-read on every scan. It can only make things worse than reality (on battery, a lower charge, hotter), never better, so it can't keep a Mac awake that would otherwise sleep. `status --json` reports `powerSimulated` while it's on. `scripts/e2e.sh` uses it to check the battery floor and the heat cut-off against the real assertion.

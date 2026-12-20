@@ -6,7 +6,9 @@
 #
 # Isolated and reversible:
 # - its own socket, config and log in a temp directory (never the user's service,
-#   config, hooks or login items);
+#   config, hooks or login items); hook setup runs against a temporary HOME;
+# - battery and heat are simulated through CAFFEINATE_META_SIMULATE_POWER, which
+#   can only make the service's readings stricter;
 # - its own fake agents (scripts/fixtures/fake-agent.c); the config turns off the
 #   built-in agents so real claude/codex sessions on this Mac don't count;
 # - it only ever holds a PreventUserIdleSystemSleep assertion, which macOS drops
@@ -193,6 +195,94 @@ set +e; out="$(echo 'garbage' | "$cli" hook claude)"; code=$?; set -e
 check "a malformed hook payload is ignored (exit 0, no output)" bash -c '[[ "$0" == 0 && -z "$1" ]]' "$code" "$out"
 
 # ---------------------------------------------------------------------------
+section "Codex and Gemini CLI hooks"
+hook() {  # hook <agent> <event> [session]: prints whatever the hook printed
+  printf '{"session_id":"%s","hook_event_name":"%s","turn_id":"t1"}' "${3-e2e}" "$2" | "$cli" hook "$1"
+}
+out="$(hook codex UserPromptSubmit)"
+check "codex UserPromptSubmit holds codex:<session>, silently" bash -c '[[ -z "$0" ]]' "$out"
+check "the Codex hold keeps the Mac awake" status_is "s['assertionHeld'] and [l['id'] for l in s['leases']] == ['codex:e2e']"
+hook codex PostToolUse >/dev/null
+out="$(hook codex Interrupt)"
+check "codex Interrupt (Esc) releases it, silently" bash -c '[[ -z "$0" ]]' "$out"
+check "nothing held after Interrupt" status_is "not s['leases'] and not s['assertionHeld']"
+hook codex UserPromptSubmit >/dev/null; hook codex Stop >/dev/null
+check "codex Stop releases it" status_is "not s['leases']"
+out="$(hook gemini BeforeAgent)"
+check "gemini BeforeAgent holds gemini:<session>, silently (stdout must stay JSON-free)" bash -c '[[ -z "$0" ]]' "$out"
+check "the Gemini hold keeps the Mac awake" status_is "s['assertionHeld'] and [l['id'] for l in s['leases']] == ['gemini:e2e']"
+hook gemini AfterTool >/dev/null
+hook gemini AfterAgent >/dev/null
+check "gemini AfterAgent releases it" status_is "not s['leases'] and not s['assertionHeld']"
+hook gemini BeforeAgent "" >/dev/null
+check "a hook without a session id holds nothing" status_is "not s['leases']"
+started=$SECONDS
+set +e; out="$(CAFFEINATE_META_SOCKET="$tmp/nobody.sock" hook codex UserPromptSubmit)"; code=$?; set -e
+check "with no service, a hook still exits 0 silently within 1s" bash -c '[[ "$0" == 0 && -z "$1" && $2 -le 1 ]]' "$code" "$out" "$((SECONDS - started))"
+
+# ---------------------------------------------------------------------------
+section "Hook setup (hooks install/remove in a temporary HOME)"
+home="$tmp/home"
+mkdir -p "$home/.claude" "$home/.codex"
+printf '{\n  "model": "opus",\n  "hooks": { "Stop": [ { "hooks": [ { "type": "command", "command": "say done" } ] } ] }\n}\n' > "$home/.claude/settings.json"
+cp "$home/.claude/settings.json" "$tmp/claude-original.json"
+in_home() { env -u CLAUDE_CONFIG_DIR -u CODEX_HOME HOME="$home" "$@"; }
+hooks_state() {  # hooks_state <agent>: installed, not-installed, partial or error
+  in_home "$cli" hooks status --json "$1" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)[0]["state"])'
+}
+check "status: Claude Code not installed" bash -c '[[ "$0" == not-installed ]]' "$(hooks_state claude)"
+out="$(in_home "$cli" hooks install --command "$cli")"
+echo "$out" | sed 's/^/        /'
+check "install with no agents named picks the ones set up (Claude Code, Codex)" bash -c '[[ "$0" == installed && "$1" == installed && ! -e "$2/.gemini" ]]' "$(hooks_state claude)" "$(hooks_state codex)" "$home"
+check "Claude Code: the user's model setting and own Stop hook are kept" python3 -I -c '
+import json,sys
+s = json.load(open(sys.argv[1]))
+stop = [h["command"] for g in s["hooks"]["Stop"] for h in g["hooks"]]
+ours = [e for e in ("UserPromptSubmit","PostToolUse","Stop","SessionEnd") if any(h["command"].endswith(" hook claude") for g in s["hooks"][e] for h in g["hooks"])]
+sys.exit(0 if s["model"] == "opus" and "say done" in stop and len(ours) == 4 else 1)' "$home/.claude/settings.json"
+check "Claude Code: the original was backed up byte for byte" bash -c 'cmp -s "$0" "$1"/.claude/settings.json.caffeinate-meta-backup-*' "$tmp/claude-original.json" "$home"
+check "Codex: hooks.json created; Interrupt and SessionEnd time out within Codex's 3s cap" python3 -I -c '
+import json,sys
+s = json.load(open(sys.argv[1]))["hooks"]
+ok = all(g["hooks"][0]["timeout"] <= 3 for e in ("Interrupt","SessionEnd") for g in s[e])
+sys.exit(0 if ok and set(s) == {"UserPromptSubmit","PostToolUse","Stop","Interrupt","SessionEnd"} else 1)' "$home/.codex/hooks.json"
+sums() { shasum "$home/.claude/settings.json" "$home/.codex/hooks.json"; ls "$home/.claude" "$home/.codex"; }
+before="$(sums)"
+out="$(in_home "$cli" hooks install --command "$cli")"
+check "installing again changes nothing (idempotent)" bash -c '[[ "$0" == "$1" && "$2" == *"already installed"* ]]' "$before" "$(sums)" "$out"
+
+# Run what was installed, exactly as Codex would.
+codex_command() { python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["hooks"][sys.argv[2]][0]["hooks"][0]["command"])' "$home/.codex/hooks.json" "$1"; }
+out="$(printf '{"session_id":"installed","hook_event_name":"UserPromptSubmit"}' | sh -c "$(codex_command UserPromptSubmit)")"
+check "the installed Codex command holds codex:installed, silently" bash -c '[[ -z "$0" ]]' "$out"
+check "...and the service has the hold" status_is "[l['id'] for l in s['leases']] == ['codex:installed'] and s['assertionHeld']"
+check "pmset: the installed hook's hold is a real assertion" our_assertion "$daemon_pid"
+printf '{"session_id":"installed","hook_event_name":"Stop"}' | sh -c "$(codex_command Stop)"
+check "the installed Codex Stop command releases it" status_is "not s['leases'] and not s['assertionHeld']"
+
+out="$(in_home "$cli" hooks remove)"
+echo "$out" | sed 's/^/        /'
+check "remove: Claude Code settings are back to the original" python3 -I -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])) == json.load(open(sys.argv[2])) else 1)' "$home/.claude/settings.json" "$tmp/claude-original.json"
+check "remove: Codex hooks.json has no hooks left" python3 -I -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])) == {} else 1)' "$home/.codex/hooks.json"
+check "remove again: nothing to do" bash -c '[[ "$0" == *"no caffeinate-meta hooks"* ]]' "$(in_home "$cli" hooks remove claude)"
+
+mkdir -p "$home/.gemini"
+printf '// my settings\n{ "theme": "dark" }\n' > "$home/.gemini/settings.json"
+cp "$home/.gemini/settings.json" "$tmp/gemini-original.json"
+set +e; err="$(in_home "$cli" hooks install gemini --command "$cli" 2>&1 >/dev/null)"; code=$?; set -e
+check "Gemini settings with comments are refused (exit 1, says why)" bash -c '[[ "$0" == 1 && "$1" == *"plain JSON"* ]]' "$code" "$err"
+check "...and left exactly as they were, with no backup" bash -c 'cmp -s "$0" "$1/.gemini/settings.json" && [[ $(ls "$1/.gemini" | wc -l) -eq 1 ]]' "$tmp/gemini-original.json" "$home"
+printf '{ "theme": "dark" }\n' > "$home/.gemini/settings.json"
+in_home "$cli" hooks install gemini --command "$cli" >/dev/null
+check "Gemini: user settings kept; handlers named, timeouts in milliseconds" python3 -I -c '
+import json,sys
+s = json.load(open(sys.argv[1]))
+h = s["hooks"]["BeforeAgent"][0]["hooks"][0]
+sys.exit(0 if s["theme"] == "dark" and h["name"] == "caffeinate-meta" and h["timeout"] == 5000 else 1)' "$home/.gemini/settings.json"
+set +e; in_home "$cli" hooks install claude --command relative/caffeinate-meta >/dev/null 2>&1; code=$?; set -e
+check "a relative --command is refused" bash -c '[[ "$0" != 0 ]]' "$code"
+
+# ---------------------------------------------------------------------------
 section "Pause and resume"
 "$cli" hold e2e-pause --ttl 1h >/dev/null
 out="$("$cli" pause 30m)"
@@ -238,24 +328,59 @@ check "leases don't survive a crash (fail-safe)" status_is "not s['leases'] and 
 stop_daemon
 
 # ---------------------------------------------------------------------------
-section "Battery and lid-closed rules"
-on_battery=$(pmset -g batt | head -1 | grep -c "Battery Power" || true)
-if [[ "$on_battery" == 1 ]]; then
-  write_config '"minimumBatteryPercent": 100'
-  start_daemon
-  "$cli" hold e2e-battery --ttl 1h >/dev/null
-  check "on battery below the floor: no assertion despite a hold" status_is "not s['assertionHeld'] and s['decision']['reason'].startswith('battery at')"
-  check "pmset: no assertion below the battery floor" no_assertion "$daemon_pid"
-  stop_daemon
-else
-  echo "  SKIP battery floor (on AC power; covered by WakePolicyTests)"
-fi
+section "Battery and heat (simulated: the service's readings can only get stricter)"
+# CAFFEINATE_META_SIMULATE_POWER names a JSON file the service re-reads every scan.
+# It can claim battery, a lower charge or a hotter Mac, never the opposite, so the
+# real battery and thermal rules run end to end on a Mac that's plugged in and cool.
+sim="$tmp/power.json"
+echo '{}' > "$sim"
+write_config '"minimumBatteryPercent": 10, "lidClosedMode": true, "lidClosedMinimumBatteryPercent": 25'
+CAFFEINATE_META_SIMULATE_POWER="$sim" start_daemon
+check "the service logs that power is simulated" grep -q "simulating power conditions" "$log"
+"$cli" hold e2e-power --ttl 1h >/dev/null
+check "no simulation yet: held" wait_for 3 "s['assertionHeld'] and s.get('powerSimulated')"
+echo '{"source": "battery", "batteryPercent": 50}' > "$sim"
+check "battery 50%: still held, lid-closed mode allowed" wait_for 3 "s['assertionHeld'] and s['power']['source'] == 'battery' and s['decision']['disableSystemSleep']"
+echo '{"source": "battery", "batteryPercent": 20}' > "$sim"
+check "battery 20%: held, lid-closed mode paused" wait_for 3 "s['assertionHeld'] and not s['decision']['disableSystemSleep'] and 'lid-closed mode paused: battery' in s['decision']['reason']"
+echo '{"source": "battery", "batteryPercent": 5}' > "$sim"
+check "battery 5%: released despite the hold" wait_for 3 "not s['assertionHeld'] and s['decision']['reason'] == 'battery at 5%'"
+check "pmset: no assertion at 5%" no_assertion "$daemon_pid"
+echo '{"thermal": "serious"}' > "$sim"
+check "serious heat: held, lid-closed mode paused" wait_for 3 "s['assertionHeld'] and 'lid-closed mode paused: Mac is hot' in s['decision']['reason']"
+echo '{"thermal": "critical"}' > "$sim"
+check "critical heat: released" wait_for 3 "not s['assertionHeld'] and 'hot' in s['decision']['reason']"
+check "pmset: no assertion when critically hot" no_assertion "$daemon_pid"
+echo '{"source": "ac", "batteryPercent": 100, "thermal": "nominal"}' > "$sim"
+check "plugged in, full and cool in the file only means the real readings: held" wait_for 3 "s['assertionHeld'] and s.get('powerSimulated')"
+rm -f "$sim"
+check "simulation file removed: back to real readings, held" wait_for 3 "s['assertionHeld'] and not s.get('powerSimulated')"
+check "pmset: assertion back" our_assertion "$daemon_pid"
+stop_daemon
 
+# ---------------------------------------------------------------------------
+section "Lid-closed helper binary (never started as root here)"
+helper="$bin/caffeinate-meta-helper"
+check_out="$("$helper" --check)"
+echo "$check_out" | sed 's/^/        /'
+check "--check reports and would not start (no Developer ID)" bash -c '[[ "$0" =~ would\ start:\ +no && "$0" == *"SleepDisabled:"* ]]' "$check_out"
+set +e; err="$("$helper" 2>&1)"; code=$?; set -e
+if [[ "$config" == debug ]]; then
+  check "a debug helper refuses to start (exit 78)" bash -c '[[ "$0" == 78 && "$1" == *"debug builds never change pmset"* ]]' "$code" "$err"
+else
+  check "a release helper refuses to start without root (exit 77)" bash -c '[[ "$0" == 77 ]]' "$code"
+fi
+echo "        $err"
+check "pmset SleepDisabled unchanged (${sleep_disabled_before})" bash -c '[[ "$(pmset -g | awk "/SleepDisabled/ { print \$2 }")" == "$0" ]]' "$sleep_disabled_before"
+
+# ---------------------------------------------------------------------------
+section "Lid-closed mode without the helper"
 write_config '"lidClosedMode": true, "lidClosedMinimumBatteryPercent": 0'
 start_daemon
 "$cli" hold e2e-lid --ttl 1h >/dev/null
 check "lid-closed mode: the policy asks for disableSystemSleep" status_is "s['decision']['disableSystemSleep'] and s['assertionHeld']"
-check "lid-closed mode: the service says it needs the helper" grep -q "needs the privileged helper" "$log"
+check "lid-closed mode: the service says the helper isn't installed" grep -q "privileged helper isn't installed" "$log"
+check "status: no helper, so systemSleepDisabled is absent" status_is "s.get('systemSleepDisabled') is None"
 check "lid-closed mode: pmset SleepDisabled unchanged (${sleep_disabled_before})" bash -c '[[ "$(pmset -g | awk "/SleepDisabled/ { print \$2 }")" == "$0" ]]' "$sleep_disabled_before"
 lid="$(status_value "s['lid']")"
 echo "        lid sensor reads: $lid (AppleClamshellState, read-only)"

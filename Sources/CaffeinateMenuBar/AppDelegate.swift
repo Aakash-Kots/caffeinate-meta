@@ -5,15 +5,18 @@ import CaffeinateCore
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var controller: StatusController?
     private var selfTest: SelfTest?
+    private var recorder: DemoRecorder?
     private let selfTestDirectory: URL?
+    private let recordDirectory: URL?
 
-    init(selfTestDirectory: URL?) {
+    init(selfTestDirectory: URL?, recordDirectory: URL? = nil) {
         self.selfTestDirectory = selfTestDirectory
+        self.recordDirectory = recordDirectory
         super.init()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if selfTestDirectory == nil, isAlreadyRunning() {
+        if selfTestDirectory == nil, recordDirectory == nil, isAlreadyRunning() {
             // A second copy would add a second icon and fight over the service.
             NSApp.terminate(nil)
             return
@@ -28,12 +31,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             configurationError = "Fix \(Paths.configFile.path): \(error)"
         }
 
+        let helperDaemon = SystemServices.helperDaemon()
         let supervisor = ServiceSupervisor(daemonURL: Self.daemonURL(), logURL: Paths.serviceLog)
+        // A signed app with the helper inside lets its service use it. The service
+        // still checks its own signature, and the helper checks the service's.
+        switch helperDaemon.availability {
+        case .notInstalled, .needsApproval, .ready:
+            supervisor.extraEnvironment[HelperIdentity.serviceEnvironmentVariable] = "1"
+        case .notBundled, .unsigned:
+            break
+        }
         let controller = StatusController(
             socketPath: Paths.socket,
             catalog: configuration.catalog,
             supervisor: supervisor,
-            configurationError: configurationError
+            configurationError: configurationError,
+            loginItem: SystemServices.loginItem(),
+            helperDaemon: helperDaemon
         )
         controller.start()
         self.controller = controller
@@ -42,6 +56,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let test = SelfTest(controller: controller, outputDirectory: selfTestDirectory)
             selfTest = test
             Task { await test.run() }
+        } else if let recordDirectory {
+            let recorder = DemoRecorder(controller: controller, outputDirectory: recordDirectory)
+            self.recorder = recorder
+            Task { await recorder.run() }
         }
     }
 

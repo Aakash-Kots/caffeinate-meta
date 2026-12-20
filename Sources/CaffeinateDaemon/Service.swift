@@ -18,6 +18,15 @@ final class Service: @unchecked Sendable {
     private var lastDecision: WakeDecision?
     private var lastStatus: ServiceStatus?
     private var warnedAboutLidClosedMode = false
+    /// Test-only stricter power readings (`CAFFEINATE_META_SIMULATE_POWER`); can only let the Mac sleep sooner.
+    private let simulatedPowerFile: String?
+    /// The lid-closed helper, when the app says it's installed and this build is signed to use it.
+    private let helper: HelperClient?
+    /// What the helper was last told (`nil`: nothing yet, or the last send failed) and when.
+    private var helperSent: Bool?
+    private var helperSentAt: Date?
+    private var helperDisabled = false
+    private var helperFailureLogged = false
     private var timer: DispatchSourceTimer?
     private var server: SocketServer?
 
@@ -26,6 +35,13 @@ final class Service: @unchecked Sendable {
         self.socketPath = socketPath
         self.scanner = ProcessScanner(catalog: configuration.catalog)
         self.classifier = BusyClassifier(settings: configuration.classifierSettings)
+        let environment = ProcessInfo.processInfo.environment
+        self.simulatedPowerFile = environment[SimulatedPower.environmentVariable].flatMap { $0.isEmpty ? nil : $0 }
+        if environment[HelperIdentity.serviceEnvironmentVariable] == "1", let team = CodeIdentity.ownTeamID() {
+            self.helper = HelperClient.privileged(teamID: team)
+        } else {
+            self.helper = nil
+        }
     }
 
     func start() throws {
@@ -48,6 +64,10 @@ final class Service: @unchecked Sendable {
 
         let agents = configuration.catalog.agents.map(\.id).joined(separator: ", ")
         Log.info("started; watching \(agents); socket \(socketPath)")
+        if let simulatedPowerFile {
+            Log.info("simulating power conditions from \(simulatedPowerFile) (testing only; can only make sleep more likely)")
+        }
+        if helper != nil { Log.info("lid-closed helper available") }
     }
 
     func stop() {
@@ -55,6 +75,8 @@ final class Service: @unchecked Sendable {
             timer?.cancel()
             server?.stop()
             assertion.release()
+            // Closing the connection is enough: the helper turns sleep back on when it drops.
+            helper?.invalidate()
         }
         Log.info("stopped")
     }
@@ -89,8 +111,13 @@ final class Service: @unchecked Sendable {
             WakeHold(id: "lease:\(lease.id)", agent: lease.agent ?? "manual", source: .lease, detail: lease.reason)
         }
 
-        let power = PowerStatus.current()
-        let thermal = ThermalLevel.current()
+        var power = PowerStatus.current()
+        var thermal = ThermalLevel.current()
+        var simulated = false
+        if let simulatedPowerFile, let simulation = SimulatedPower.load(from: simulatedPowerFile) {
+            (power, thermal) = simulation.applied(to: power, thermal: thermal)
+            simulated = true
+        }
         let inputs = WakeInputs(holds: processHolds + leaseHolds, power: power, thermal: thermal, paused: pausedUntil != nil)
         let decision = WakePolicy.decide(inputs, settings: configuration.wake)
         apply(decision)
@@ -114,7 +141,9 @@ final class Service: @unchecked Sendable {
             thermal: thermal,
             updatedAt: now,
             pausedUntil: pausedUntil,
-            servicePID: getpid()
+            servicePID: getpid(),
+            powerSimulated: simulated ? true : nil,
+            systemSleepDisabled: helper == nil ? nil : helperDisabled
         )
     }
 
@@ -125,9 +154,10 @@ final class Service: @unchecked Sendable {
             assertion.release()
         }
 
-        if decision.disableSystemSleep, !warnedAboutLidClosedMode {
-            // Stage 2: ask the privileged helper to set `pmset disablesleep 1`.
-            Log.info("lid-closed mode is on but needs the privileged helper (stage 2); keeping the Mac awake with the lid open only")
+        if let helper {
+            updateHelper(helper, want: decision.disableSystemSleep)
+        } else if decision.disableSystemSleep, !warnedAboutLidClosedMode {
+            Log.info("lid-closed mode is on but the privileged helper isn't installed (it needs the Developer ID-signed app); keeping the Mac awake with the lid open only")
             warnedAboutLidClosedMode = true
         }
 
@@ -139,6 +169,31 @@ final class Service: @unchecked Sendable {
             Log.info("\(state): \(decision.reason)")
         }
         lastDecision = decision
+    }
+
+    /// Tells the helper what's wanted, renewing its lease while sleep should stay off.
+    /// Any failure leaves sleep on: the helper's lease runs out on its own.
+    private func updateHelper(_ helper: HelperClient, want: Bool) {
+        let now = Date()
+        guard HelperRenewal.shouldSend(want: want, lastSent: helperSent, lastSentAt: helperSentAt, now: now) else { return }
+        helperSent = want
+        helperSentAt = now
+        helper.setSleepDisabled(want, lease: HelperRenewal.lease) { [self] result in
+            queue.async { [self] in
+                switch result {
+                case .success:
+                    if helperDisabled != want { Log.info(want ? "lid-closed mode: system sleep off" : "lid-closed mode: system sleep on") }
+                    helperDisabled = want
+                    helperFailureLogged = false
+                case .failure(let error):
+                    // Try again on the next scan. Turning sleep on failed? Keep asking.
+                    helperSent = want ? nil : true
+                    if want { helperDisabled = false }
+                    if !helperFailureLogged { Log.info("\(error); keeping the Mac awake with the lid open only") }
+                    helperFailureLogged = true
+                }
+            }
+        }
     }
 
     // MARK: - Requests (on queue)

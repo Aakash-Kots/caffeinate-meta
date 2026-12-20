@@ -1,0 +1,59 @@
+{
+  "hooks" : {
+    "Interrupt" : [
+      {
+        "hooks" : [
+          {
+            "command" : "caffeinate-meta hook codex",
+            "timeout" : 3,
+            "type" : "command"
+          }
+        ]
+      }
+    ],
+    "PostToolUse" : [
+      {
+        "hooks" : [
+          {
+            "command" : "caffeinate-meta hook codex",
+            "timeout" : 5,
+            "type" : "command"
+          }
+        ]
+      }
+    ],
+    "SessionEnd" : [
+      {
+        "hooks" : [
+          {
+            "command" : "caffeinate-meta hook codex",
+            "timeout" : 3,
+            "type" : "command"
+          }
+        ]
+      }
+    ],
+    "Stop" : [
+      {
+        "hooks" : [
+          {
+            "command" : "caffeinate-meta hook codex",
+            "timeout" : 5,
+            "type" : "command"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit" : [
+      {
+        "hooks" : [
+          {
+            "command" : "caffeinate-meta hook codex",
+            "timeout" : 5,
+            "type" : "command"
+          }
+        ]
+      }
+    ]
+  }
+}

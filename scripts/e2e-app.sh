@@ -7,8 +7,9 @@
 #
 # Needs a logged-in GUI session (the status item has to exist). Isolated and
 # reversible like scripts/e2e.sh: its own socket, config and log in a temp
-# directory, no built-in agents, never the login item, never sudo or pmset
-# settings. Screenshots and the self-test report go to .context/e2e-app/.
+# directory, no built-in agents, a temporary HOME for agent hook settings,
+# file-backed fakes for the login item and the lid-closed helper's registration,
+# never sudo or pmset settings. Checks that the real agent settings are unchanged. Screenshots and the self-test report go to .context/e2e-app/.
 set -euo pipefail
 
 config="${1:-debug}"
@@ -32,6 +33,25 @@ export CAFFEINATE_META_LOG="$tmp/service.log"
 cat > "$CAFFEINATE_META_CONFIG" <<'EOF'
 { "includeBuiltInAgents": false, "scanIntervalSeconds": 0.5, "idleGraceSeconds": 2 }
 EOF
+
+# Agent settings and macOS registrations the self-test may click: all fakes.
+fake_home="$tmp/home"
+mkdir -p "$fake_home/.claude" "$fake_home/.gemini"
+printf '{\n  "model": "opus"\n}\n' > "$fake_home/.claude/settings.json"
+printf '// not plain JSON\n{}\n' > "$fake_home/.gemini/settings.json"
+fake_login="$tmp/login-item"
+fake_helper="$tmp/helper.json"
+echo '{"teamID": "ABCDE12345", "status": "notRegistered"}' > "$fake_helper"
+
+# Fingerprints of the real files nothing here may touch.
+real_settings() {
+  for f in "$HOME/.claude/settings.json" "$HOME/.codex/hooks.json" "$HOME/.gemini/settings.json"; do
+    if [[ -e "$f" ]]; then printf '%s %s\n' "$(shasum -a 256 < "$f" | cut -c1-16)" "$f"; else echo "absent $f"; fi
+  done
+}
+real_before="$(real_settings)"
+# `env` execs the app, so $! is the app's own pid (a shell function would be a subshell).
+isolated=(env HOME="$fake_home" CAFFEINATE_META_FAKE_LOGIN_ITEM="$fake_login" CAFFEINATE_META_FAKE_HELPER="$fake_helper")
 
 pids=()   # everything this script started, directly or through the app
 passed=0
@@ -74,7 +94,7 @@ check "bundle is a menu-bar-only app (LSUIElement)" bash -c '[[ "$(/usr/libexec/
 # ---------------------------------------------------------------------------
 section "Self-test: drive the real menu, then quit from it"
 rm -rf "$artifacts"; mkdir -p "$artifacts"
-"$menubar" --self-test "$artifacts" 2>"$tmp/app.log" &
+"${isolated[@]}" "$menubar" --self-test "$artifacts" 2>"$tmp/app.log" &
 app_pid=$!; pids+=("$app_pid")
 wait_until 120 dead "$app_pid" || true
 if alive "$app_pid"; then
@@ -106,7 +126,7 @@ cp "$tmp/app.log" "$artifacts/app.log"
 # ---------------------------------------------------------------------------
 section "App crash: the service it started must not outlive it"
 : > "$CAFFEINATE_META_LOG"
-"$menubar" 2>>"$tmp/app.log" &
+"${isolated[@]}" "$menubar" 2>>"$tmp/app.log" &
 app_pid=$!; pids+=("$app_pid")
 check "the app starts the service" wait_until 15 service_up
 svc="$(service_pid)"; pids+=("$svc")
@@ -126,7 +146,7 @@ section "A service the app didn't start (brew services, a dev copy)"
 "$daemon" 2>>"$CAFFEINATE_META_LOG" &
 external=$!; pids+=("$external")
 check "external service is up" wait_until 10 service_up
-"$menubar" 2>>"$tmp/app.log" &
+"${isolated[@]}" "$menubar" 2>>"$tmp/app.log" &
 app_pid=$!; pids+=("$app_pid")
 sleep 5
 check "the app uses it instead of starting another" bash -c '[[ -z "$(pgrep -P "$0" -x caffeinate-metad)" && "$1" == "$2" ]]' "$app_pid" "$(service_pid)" "$external"
@@ -141,6 +161,9 @@ section "Nothing left behind"
 none_alive() { local p; for p in "$@"; do [[ -n "$p" ]] && kill -0 "$p" 2>/dev/null && return 1; done; return 0; }
 check "none of the ${#pids[@]} processes this test started is running" none_alive "${pids[@]}"
 check "no caffeinate-meta assertion left anywhere" bash -c '! pmset -g assertions | grep -q "caffeinate-meta: coding agents are working"'
+check "the real Claude Code, Codex and Gemini settings are unchanged" bash -c '[[ "$0" == "$1" ]]' "$real_before" "$(real_settings)"
+check "the temporary Claude settings are back to what they were" python3 -I -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])) == {"model": "opus"} else 1)' "$fake_home/.claude/settings.json"
+check "the Gemini file that isn't plain JSON was left alone" grep -q "not plain JSON" "$fake_home/.gemini/settings.json"
 check "SleepDisabled is what it was at the start" bash -c '[[ "$(pmset -g | awk "/SleepDisabled/ { print \$2 }")" == "$0" ]]' "$sleep_disabled_before"
 
 echo

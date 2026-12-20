@@ -15,7 +15,7 @@ struct Doctor: ParsableCommand {
             let configuration = try Configuration.load()
             let state = FileManager.default.fileExists(atPath: Paths.configFile.path) ? "" : " (not present, using defaults)"
             print("Config:       \(Paths.configFile.path)\(state)")
-            print("Lid-closed:   \(configuration.wake.lidClosedMode ? "on (needs the stage 2 helper)" : "off")")
+            print("Lid-closed:   \(configuration.wake.lidClosedMode ? "on (works only with the privileged helper in the Developer ID-signed app)" : "off")")
         } catch {
             print("Config:       \(Paths.configFile.path) is invalid: \(error)")
         }

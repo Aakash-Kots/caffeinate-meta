@@ -6,6 +6,10 @@
 # Output: .build/app/<config>/caffeinate-meta.app, signed ad hoc (codesign -s -),
 # which is enough to run it on this Mac. Distributing it needs a Developer ID
 # signature and notarization; see App/README.md.
+#
+# SIGN_IDENTITY="Developer ID Application: … (TEAMID)" signs with that identity and
+# the hardened runtime instead. Only a Developer ID build can use the lid-closed
+# helper: the helper and the app check each other's team before talking.
 set -euo pipefail
 
 config="${1:-release}"
@@ -17,21 +21,40 @@ cd "$root"
 swift build -c "$config" --product caffeinate-meta-menubar
 swift build -c "$config" --product caffeinate-metad
 swift build -c "$config" --product caffeinate-meta
+swift build -c "$config" --product caffeinate-meta-helper
 bin="$(swift build -c "$config" --show-bin-path)"
 
 app="$root/.build/app/$config/caffeinate-meta.app"
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Library/LaunchDaemons"
 cp App/Resources/Info.plist "$app/Contents/Info.plist"
-for binary in caffeinate-meta-menubar caffeinate-metad caffeinate-meta; do
+for binary in caffeinate-meta-menubar caffeinate-metad caffeinate-meta caffeinate-meta-helper; do
   cp "$bin/$binary" "$app/Contents/MacOS/$binary"
 done
+# Release: drop debug symbols. They hold this machine's build paths and help nobody
+# running the app (crash reports still symbolicate function names).
+if [[ "$config" == release ]]; then
+  for binary in "$app"/Contents/MacOS/*; do strip -S -x "$binary"; done
+fi
+# launchd job for the lid-closed helper. Registered only when the user picks
+# "Set Up Lid-Closed Mode…" in a Developer ID build (SMAppService.daemon).
+cp App/Resources/LaunchDaemons/*.plist "$app/Contents/Library/LaunchDaemons/"
 cp -R Hooks "$app/Contents/Resources/Hooks"
+plutil -lint -s "$app/Contents/Info.plist" "$app"/Contents/Library/LaunchDaemons/*.plist
 
-# Sign the helpers first, then the bundle (inside-out). Ad hoc: no identity needed.
-codesign --force --sign - --timestamp=none "$app/Contents/MacOS/caffeinate-metad"
-codesign --force --sign - --timestamp=none "$app/Contents/MacOS/caffeinate-meta"
-codesign --force --sign - --timestamp=none "$app"
-codesign --verify --strict "$app"
+# Sign inside-out: each executable with its own identifier (the helper's client
+# rule names the app and the service), then the bundle.
+identity="${SIGN_IDENTITY:--}"
+if [[ "$identity" == "-" ]]; then
+  sign=(codesign --force --sign - --timestamp=none)
+else
+  sign=(codesign --force --sign "$identity" --options runtime --timestamp)
+fi
+id="io.github.aakash-kots.caffeinate-meta"
+"${sign[@]}" --identifier "$id.service" "$app/Contents/MacOS/caffeinate-metad"
+"${sign[@]}" --identifier "$id.cli" "$app/Contents/MacOS/caffeinate-meta"
+"${sign[@]}" --identifier "$id.helper" "$app/Contents/MacOS/caffeinate-meta-helper"
+"${sign[@]}" "$app"
+codesign --verify --strict --deep "$app"
 
 echo "$app"

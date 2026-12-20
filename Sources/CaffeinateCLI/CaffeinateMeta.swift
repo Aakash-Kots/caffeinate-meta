@@ -8,7 +8,7 @@ struct CaffeinateMeta: ParsableCommand {
         commandName: "caffeinate-meta",
         abstract: "Keep your Mac awake while any coding agent is working.",
         discussion: "The background service (caffeinate-metad) does the work. These commands talk to it.",
-        version: "0.2.0",
+        version: "0.3.0",
         subcommands: [
             Status.self,
             Hold.self,
@@ -16,6 +16,7 @@ struct CaffeinateMeta: ParsableCommand {
             PauseCommand.self,
             Resume.self,
             Scan.self,
+            Hooks.self,
             Hook.self,
             Doctor.self,
         ],

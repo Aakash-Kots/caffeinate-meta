@@ -8,6 +8,8 @@ let package = Package(
         // Binary names come from the product names, not the target names.
         .executable(name: "caffeinate-meta", targets: ["CaffeinateCLI"]),
         .executable(name: "caffeinate-metad", targets: ["CaffeinateDaemon"]),
+        // The menu-bar app's executable. scripts/build-app.sh wraps it in Caffeinate Meta.app.
+        .executable(name: "caffeinate-meta-menubar", targets: ["CaffeinateMenuBar"]),
         .library(name: "CaffeinateCore", targets: ["CaffeinateCore"]),
     ],
     dependencies: [
@@ -28,6 +30,11 @@ let package = Package(
                 "CaffeinateCore",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
             ]
+        ),
+        .executableTarget(
+            name: "CaffeinateMenuBar",
+            dependencies: ["CaffeinateCore"],
+            linkerSettings: [.linkedFramework("AppKit"), .linkedFramework("ServiceManagement")]
         ),
         .testTarget(
             name: "CaffeinateCoreTests",

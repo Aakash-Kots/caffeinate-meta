@@ -14,10 +14,11 @@ struct WakePolicyTests {
         holds: [WakeHold]? = nil,
         power: PowerStatus? = nil,
         thermal: ThermalLevel = .nominal,
-        settings: WakeSettings = WakeSettings()
+        settings: WakeSettings = WakeSettings(),
+        paused: Bool = false
     ) -> WakeDecision {
         WakePolicy.decide(
-            WakeInputs(holds: holds ?? oneAgent, power: power ?? plugged, thermal: thermal),
+            WakeInputs(holds: holds ?? oneAgent, power: power ?? plugged, thermal: thermal, paused: paused),
             settings: settings
         )
     }
@@ -83,5 +84,22 @@ struct WakePolicyTests {
             WakeHold(id: "lease:claude:abc", agent: "claude", source: .lease),
         ]
         #expect(decide(holds: holds).reason == "3 agents working (claude, codex)")
+    }
+
+    @Test func pausedSleepsNormallyAndSaysWhatItIsIgnoring() {
+        let decision = decide(paused: true)
+        #expect(!decision.preventIdleSleep)
+        #expect(!decision.disableSystemSleep)
+        #expect(decision.reason == "paused; 1 agent working (claude) would keep it awake")
+    }
+
+    @Test func pausedOverridesLidClosedMode() {
+        let decision = decide(settings: WakeSettings(lidClosedMode: true), paused: true)
+        #expect(!decision.preventIdleSleep)
+        #expect(!decision.disableSystemSleep)
+    }
+
+    @Test func pausedWithNothingWorking() {
+        #expect(decide(holds: [], paused: true).reason == "paused")
     }
 }

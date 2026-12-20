@@ -12,6 +12,7 @@ final class Service: @unchecked Sendable {
     private var scanner: ProcessScanner
     private var classifier: BusyClassifier
     private var leases = LeaseTable()
+    private var pause = Pause()
     private let assertion = SleepAssertion()
     private var activity: [BusyClassifier.Activity] = []
     private var lastDecision: WakeDecision?
@@ -70,6 +71,11 @@ final class Service: @unchecked Sendable {
         for lease in leases.prune(now: now) {
             Log.info("lease expired: \(lease.id)")
         }
+        let wasPaused = pause.until != nil
+        let pausedUntil = pause.active(at: now)
+        if wasPaused, pausedUntil == nil {
+            Log.info("pause ended")
+        }
 
         let processHolds = activity.filter(\.isBusy).map { item in
             WakeHold(
@@ -85,7 +91,7 @@ final class Service: @unchecked Sendable {
 
         let power = PowerStatus.current()
         let thermal = ThermalLevel.current()
-        let inputs = WakeInputs(holds: processHolds + leaseHolds, power: power, thermal: thermal)
+        let inputs = WakeInputs(holds: processHolds + leaseHolds, power: power, thermal: thermal, paused: pausedUntil != nil)
         let decision = WakePolicy.decide(inputs, settings: configuration.wake)
         apply(decision)
 
@@ -106,7 +112,9 @@ final class Service: @unchecked Sendable {
             power: power,
             lid: LidSensor.read(),
             thermal: thermal,
-            updatedAt: now
+            updatedAt: now,
+            pausedUntil: pausedUntil,
+            servicePID: getpid()
         )
     }
 
@@ -158,6 +166,18 @@ final class Service: @unchecked Sendable {
 
         case .status:
             if lastStatus == nil { evaluate(at: now) }
+            return Response(ok: true, status: lastStatus)
+
+        case .pause:
+            let until = pause.pause(for: request.ttlSeconds ?? Pause.defaultDuration, now: now)
+            Log.info("paused until \(until.formatted(.iso8601))")
+            evaluate(at: now)
+            return Response(ok: true, status: lastStatus)
+
+        case .resume:
+            if pause.until != nil { Log.info("resumed") }
+            pause.resume()
+            evaluate(at: now)
             return Response(ok: true, status: lastStatus)
         }
     }

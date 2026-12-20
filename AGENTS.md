@@ -4,7 +4,7 @@ Instructions for coding agents working on this repository. Humans should start w
 
 ## What this is
 
-caffeinate-meta keeps a Mac awake while any coding agent (Claude Code, Codex, Gemini CLI, …) is **working**, in any app, and lets it sleep normally once they're done. It's a background service (`caffeinate-metad`) plus a CLI (`caffeinate-meta`), written in Swift for macOS 14+.
+caffeinate-meta keeps a Mac awake while any coding agent (Claude Code, Codex, Gemini CLI, …) is **working**, in any app, and lets it sleep normally once they're done. It's a background service (`caffeinate-metad`), a CLI (`caffeinate-meta`) and a menu-bar app (`caffeinate-meta-menubar`, shipped as `caffeinate-meta.app`), written in Swift for macOS 14+.
 
 Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) before changing how detection, leases or the wake policy work. [docs/ROADMAP.md](docs/ROADMAP.md) says what's built and what's next.
 
@@ -23,7 +23,13 @@ swift build -c release                        # what Homebrew ships
 CAFFEINATE_META_SOCKET=/tmp/cm-dev.sock .build/debug/caffeinate-metad
 CAFFEINATE_META_SOCKET=/tmp/cm-dev.sock .build/debug/caffeinate-meta status
 pmset -g assertions | grep -A1 caffeinate-meta   # confirm the assertion
+
+scripts/build-app.sh debug                    # → .build/app/debug/caffeinate-meta.app (ad-hoc signed)
+scripts/e2e.sh                                # end to end: real service + CLI + hooks vs pmset
+scripts/e2e-app.sh                            # end to end: real menu-bar app (needs a GUI session)
 ```
+
+The e2e scripts isolate everything (temp socket/config/log, fake agents from `scripts/fixtures/`, built-in agents off) and check that no assertion or process is left behind. Run them after changing the service, protocol, supervisor or menu.
 
 Run `swift build` and `swift test` before you say you're done. Both must pass with no warnings.
 
@@ -36,19 +42,21 @@ Sources/CaffeinateCore/     library: all logic
   Policy/                   WakePolicy: the single place sleep decisions are made
   Power/                    IOKit adapters: assertion, power source, lid, thermal
   IPC/                      JSON-over-Unix-socket protocol, hook → request mapping
-  Support/                  config, paths, logging, duration parsing
+  Presentation/             MenuPresentation: what the menu bar shows, as pure values
+  Support/                  config, paths, logging, duration parsing, restart backoff
 Sources/CaffeinateDaemon/   caffeinate-metad: wires the loop together
-Sources/CaffeinateCLI/      caffeinate-meta: status, hold, release, scan, hook, doctor
+Sources/CaffeinateCLI/      caffeinate-meta: status, hold, release, pause, resume, scan, hook, doctor
+Sources/CaffeinateMenuBar/  caffeinate-meta-menubar: NSStatusItem, service supervisor, --self-test
 Tests/CaffeinateCoreTests/  tests for the library
-Hooks/                      config snippets that connect agents to the service
-App/                        stage 2: menu-bar app + privileged helper (not built yet)
+Hooks/                      config snippets that connect agents to the service; protocol reference
+App/                        bundle resources (Info.plist); privileged helper still to come
 Packaging/homebrew/         formula template for the tap
-scripts/                    lid-test.sh and other manual tools
+scripts/                    build-app.sh, e2e.sh, e2e-app.sh, lid-test.sh, fixtures/
 ```
 
 ## Rules
 
-**Keep decisions pure.** `WakePolicy`, `LeaseTable`, `BusyClassifier` and `AgentCatalog` take values (including the current `Date`) and return values. No IOKit, libproc, sockets, clocks or files in them. That's what makes every power edge case testable without closing a laptop lid. System calls go in the thin adapters (`ProcessScanner`, `SleepAssertion`, `PowerStatus`, `LidSensor`, `ThermalLevel`) and stay as dumb as possible.
+**Keep decisions pure.** `WakePolicy`, `LeaseTable`, `Pause`, `BusyClassifier`, `AgentCatalog`, `MenuPresentation` and `RestartBackoff` take values (including the current `Date`) and return values. No IOKit, libproc, sockets, clocks or files in them. That's what makes every power edge case testable without closing a laptop lid. System calls go in the thin adapters (`ProcessScanner`, `SleepAssertion`, `PowerStatus`, `LidSensor`, `ThermalLevel`) and stay as dumb as possible.
 
 **New sleep rule? It goes in `WakePolicy.decide`,** with a test in `WakePolicyTests`. Don't scatter power conditions through the service.
 
@@ -56,6 +64,7 @@ scripts/                    lid-test.sh and other manual tools
 - Every way of keeping the Mac awake must end on its own: leases expire (max 4h), the process assertion dies with the process, and the policy releases below the battery floor and when critically hot.
 - Nothing may leave `pmset disablesleep` on after the service stops. Stage 2's helper must turn it off on disconnect, at boot and on a timer. If you can't guarantee that, don't ship it.
 - Never run `sudo` or change `pmset` settings from tests, CI or the debug build.
+- A service started by the menu-bar app must exit when the app does (`CAFFEINATE_META_PARENT_PID`), and the app must never stop a service it didn't start.
 
 **Hooks must be invisible.** `caffeinate-meta hook …` prints nothing to stdout, always exits 0 and gives up after 1s. Some agents add hook output to the model's context, and a hook failure must never block an agent.
 

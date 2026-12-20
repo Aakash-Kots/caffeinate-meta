@@ -16,5 +16,18 @@ jobs:
         run: swift build
       - name: Test
         run: swift test
+      - name: End to end (service, CLI, hooks)
+        run: SKIP_BUILD=1 scripts/e2e.sh
+      - name: End to end (menu-bar app)
+        run: scripts/e2e-app.sh debug
       - name: Release build
         run: swift build -c release
+      - name: Release app bundle
+        run: scripts/build-app.sh release
+      - name: Upload self-test report and menu drawings
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-app
+          path: .context/e2e-app
+          if-no-files-found: ignore

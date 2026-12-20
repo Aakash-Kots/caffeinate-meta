@@ -38,6 +38,51 @@ struct ProtocolTests {
         #expect(config.wake.minimumBatteryPercent == 10)
     }
 
+    @Test func pauseAndResumeRequests() throws {
+        let pause = try WireFormat.decoder().decode(Request.self, from: Data(#"{"command":"pause","ttlSeconds":1800}"#.utf8))
+        #expect(pause == .pause(ttl: 1800))
+        let resume = try WireFormat.decoder().decode(Request.self, from: Data(#"{"command":"resume"}"#.utf8))
+        #expect(resume == .resume)
+    }
+
+    @Test func unknownRequestFieldsAreIgnored() throws {
+        let json = #"{"command":"hold","id":"x","ttlSeconds":60,"addedInSomeFutureVersion":true}"#
+        let request = try WireFormat.decoder().decode(Request.self, from: Data(json.utf8))
+        #expect(request.id == "x")
+    }
+
+    /// A 0.1 service's status has no pausedUntil or servicePID; a 0.2 client must still read it.
+    @Test func statusFromAnOlderServiceDecodes() throws {
+        let json = #"""
+        {"agents":[],"assertionHeld":false,"decision":{"disableSystemSleep":false,"preventIdleSleep":false,"reason":"no agents working"},
+         "holds":[],"leases":[],"lid":"open","power":{"batteryPercent":80,"source":"ac"},"thermal":0,"updatedAt":"2026-01-01T00:00:00Z"}
+        """#
+        let status = try WireFormat.decoder().decode(ServiceStatus.self, from: Data(json.utf8))
+        #expect(status.pausedUntil == nil)
+        #expect(status.servicePID == nil)
+        #expect(status.decision.reason == "no agents working")
+    }
+
+    @Test func statusRoundTripsTheNewFields() throws {
+        let status = ServiceStatus(
+            decision: WakeDecision(preventIdleSleep: false, disableSystemSleep: false, reason: "paused"),
+            assertionHeld: false, holds: [], agents: [], leases: [],
+            power: PowerStatus(source: .ac, batteryPercent: 80), lid: .open, thermal: .nominal,
+            updatedAt: Date(timeIntervalSince1970: 1_800_000_000),
+            pausedUntil: Date(timeIntervalSince1970: 1_800_003_600), servicePID: 1234
+        )
+        let data = try WireFormat.encoder().encode(status)
+        #expect(try WireFormat.decoder().decode(ServiceStatus.self, from: data) == status)
+    }
+
+    @Test func configCanTurnOffBuiltInAgents() throws {
+        let json = #"{"includeBuiltInAgents": false, "extraAgents": [{"id": "mine", "displayName": "Mine", "names": ["mine"]}]}"#
+        let config = try JSONDecoder().decode(Configuration.self, from: Data(json.utf8))
+        #expect(config.catalog.agents.map(\.id) == ["mine"])
+        #expect(Configuration().includeBuiltInAgents)
+        #expect(Configuration().catalog.agents.contains { $0.id == "claude" })
+    }
+
     @Test func socketRoundTrip() throws {
         let path = FileManager.default.temporaryDirectory
             .appendingPathComponent("cm-\(UUID().uuidString.prefix(8)).sock").path

@@ -12,6 +12,10 @@ public struct Request: Sendable, Codable, Equatable {
         case hold
         case release
         case status
+        /// Let the Mac sleep normally for `ttlSeconds`, whatever is working. Added in 0.2.
+        case pause
+        /// End a pause early. Added in 0.2.
+        case resume
     }
 
     public var command: Command
@@ -37,6 +41,12 @@ public struct Request: Sendable, Codable, Equatable {
     }
 
     public static let status = Request(command: .status)
+
+    public static func pause(ttl: TimeInterval) -> Request {
+        Request(command: .pause, ttlSeconds: ttl)
+    }
+
+    public static let resume = Request(command: .resume)
 }
 
 public struct Response: Sendable, Codable, Equatable {
@@ -81,6 +91,10 @@ public struct ServiceStatus: Sendable, Codable, Equatable {
     public var lid: LidPosition
     public var thermal: ThermalLevel
     public var updatedAt: Date
+    /// Set while the user has paused the service. Added in 0.2; older services omit it.
+    public var pausedUntil: Date?
+    /// The service's process id. Added in 0.2; older services omit it.
+    public var servicePID: Int32?
 
     public init(
         decision: WakeDecision,
@@ -91,7 +105,9 @@ public struct ServiceStatus: Sendable, Codable, Equatable {
         power: PowerStatus,
         lid: LidPosition,
         thermal: ThermalLevel,
-        updatedAt: Date
+        updatedAt: Date,
+        pausedUntil: Date? = nil,
+        servicePID: Int32? = nil
     ) {
         self.decision = decision
         self.assertionHeld = assertionHeld
@@ -102,6 +118,8 @@ public struct ServiceStatus: Sendable, Codable, Equatable {
         self.lid = lid
         self.thermal = thermal
         self.updatedAt = updatedAt
+        self.pausedUntil = pausedUntil
+        self.servicePID = servicePID
     }
 }
 

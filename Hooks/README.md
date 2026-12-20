@@ -27,3 +27,17 @@ caffeinate-meta release my-agent:42
 ```
 
 Renew the hold (send `hold` again with the same id) while working, and release it when done.
+
+## The socket protocol
+
+One line of JSON in, one line out, then the connection closes. Fields are flat; unknown fields are ignored, and new ones are only ever added, so old clients keep working.
+
+| `command` | Fields | Effect |
+|---|---|---|
+| `status` | | Returns `status` (what `caffeinate-meta status --json` prints) |
+| `hold` | `id` (required), `agent`, `reason`, `ttlSeconds` (default 900, at most 14400) | Holds or renews a lease |
+| `release` | `id` (required) | Ends a lease |
+| `pause` | `ttlSeconds` (default 3600, at most 86400) | Lets the Mac sleep normally whatever is working. Added in 0.2 |
+| `resume` | | Ends a pause. Added in 0.2 |
+
+Every reply is `{"ok": true|false, "error": "…", "status": {…}}`. In 0.2 `status` gains `pausedUntil` (only while paused) and `servicePID`.

@@ -5,6 +5,9 @@ import Foundation
 public struct Configuration: Sendable, Equatable, Codable {
     /// Extra agents to watch, or overrides for built-in ones with the same id.
     public var extraAgents: [AgentDefinition]
+    /// Watch the built-in agents (claude, codex, …). Turn off to watch only `extraAgents`,
+    /// e.g. for tests that must not see the real agents on the machine.
+    public var includeBuiltInAgents: Bool
     public var scanIntervalSeconds: Double
     /// CPU use, as a percent of one core, that counts as "working".
     public var busyCPUPercent: Double
@@ -14,12 +17,14 @@ public struct Configuration: Sendable, Equatable, Codable {
 
     public init(
         extraAgents: [AgentDefinition] = [],
+        includeBuiltInAgents: Bool = true,
         scanIntervalSeconds: Double = 2,
         busyCPUPercent: Double = 1,
         idleGraceSeconds: Double = 90,
         wake: WakeSettings = WakeSettings()
     ) {
         self.extraAgents = extraAgents
+        self.includeBuiltInAgents = includeBuiltInAgents
         self.scanIntervalSeconds = scanIntervalSeconds
         self.busyCPUPercent = busyCPUPercent
         self.idleGraceSeconds = idleGraceSeconds
@@ -30,6 +35,7 @@ public struct Configuration: Sendable, Equatable, Codable {
         let defaults = Configuration()
         let c = try decoder.container(keyedBy: CodingKeys.self)
         extraAgents = try c.decodeIfPresent([AgentDefinition].self, forKey: .extraAgents) ?? defaults.extraAgents
+        includeBuiltInAgents = try c.decodeIfPresent(Bool.self, forKey: .includeBuiltInAgents) ?? defaults.includeBuiltInAgents
         scanIntervalSeconds = try c.decodeIfPresent(Double.self, forKey: .scanIntervalSeconds) ?? defaults.scanIntervalSeconds
         busyCPUPercent = try c.decodeIfPresent(Double.self, forKey: .busyCPUPercent) ?? defaults.busyCPUPercent
         idleGraceSeconds = try c.decodeIfPresent(Double.self, forKey: .idleGraceSeconds) ?? defaults.idleGraceSeconds
@@ -37,7 +43,7 @@ public struct Configuration: Sendable, Equatable, Codable {
     }
 
     public var catalog: AgentCatalog {
-        AgentCatalog.builtIn.merging(extraAgents)
+        (includeBuiltInAgents ? AgentCatalog.builtIn : AgentCatalog(agents: [])).merging(extraAgents)
     }
 
     public var classifierSettings: BusyClassifier.Settings {

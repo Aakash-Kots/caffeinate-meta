@@ -21,7 +21,11 @@ struct Doctor: ParsableCommand {
         }
 
         if let response = try? SocketClient.send(.status, to: Paths.socket), response.ok {
-            let held = response.status?.assertionHeld == true ? "keeping the Mac awake" : "idle"
+            let held = if response.status?.pausedUntil != nil {
+                "paused"
+            } else {
+                response.status?.assertionHeld == true ? "keeping the Mac awake" : "idle"
+            }
             print("Service:      running, \(held)")
         } else {
             print("Service:      not running (socket \(Paths.socket))")

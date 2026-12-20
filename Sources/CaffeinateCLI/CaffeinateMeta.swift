@@ -8,11 +8,13 @@ struct CaffeinateMeta: ParsableCommand {
         commandName: "caffeinate-meta",
         abstract: "Keep your Mac awake while any coding agent is working.",
         discussion: "The background service (caffeinate-metad) does the work. These commands talk to it.",
-        version: "0.1.0",
+        version: "0.2.0",
         subcommands: [
             Status.self,
             Hold.self,
             Release.self,
+            PauseCommand.self,
+            Resume.self,
             Scan.self,
             Hook.self,
             Doctor.self,
@@ -50,10 +52,5 @@ func printJSON(_ value: some Encodable) throws {
 }
 
 func describe(_ power: PowerStatus) -> String {
-    let source = switch power.source {
-    case .ac: "plugged in"
-    case .battery: "on battery"
-    case .unknown: "unknown power source"
-    }
-    return power.batteryPercent.map { "\(source), \($0)%" } ?? source
+    power.summary
 }

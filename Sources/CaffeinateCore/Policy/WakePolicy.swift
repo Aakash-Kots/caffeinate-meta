@@ -48,11 +48,14 @@ public struct WakeInputs: Sendable, Equatable {
     public var holds: [WakeHold]
     public var power: PowerStatus
     public var thermal: ThermalLevel
+    /// The user paused the service. Already checked against the current time by the caller.
+    public var paused: Bool
 
-    public init(holds: [WakeHold], power: PowerStatus, thermal: ThermalLevel) {
+    public init(holds: [WakeHold], power: PowerStatus, thermal: ThermalLevel, paused: Bool = false) {
         self.holds = holds
         self.power = power
         self.thermal = thermal
+        self.paused = paused
     }
 }
 
@@ -77,6 +80,9 @@ public struct WakeDecision: Sendable, Equatable, Codable {
 /// Every rule about when to keep the Mac awake lives here, as one pure function.
 public enum WakePolicy {
     public static func decide(_ inputs: WakeInputs, settings: WakeSettings) -> WakeDecision {
+        if inputs.paused {
+            return .sleep(inputs.holds.isEmpty ? "paused" : "paused; \(describe(inputs.holds)) would keep it awake")
+        }
         guard !inputs.holds.isEmpty else {
             return .sleep("no agents working")
         }

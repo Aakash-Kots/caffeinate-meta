@@ -4,7 +4,7 @@
 
 Start Claude Code, Codex, Gemini CLI or any other agent, in any app, and walk away. The Mac stays awake while an agent is **working** and goes back to sleeping normally once the last one finishes. Agents that are open but waiting for you don't count. Nothing keeps the screen on, so battery use stays low.
 
-> **Status:** early. Stage 1 (lid open, any app) works from source. Keeping the Mac running with the lid closed is planned; see [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Status:** early. The service, CLI and menu-bar app work from source (lid open, any app). Keeping the Mac running with the lid closed needs a privileged helper that isn't built yet; see [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Why
 
@@ -22,10 +22,33 @@ More detail in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Install
 
-Homebrew is coming with the first release. For now, from source (needs Xcode 16 or later):
+Homebrew is coming with the first release. For now, from source (needs Xcode 16 or later, macOS 14 or later).
+
+### Menu-bar app
 
 ```sh
 git clone https://github.com/Aakash-Kots/caffeinate-meta && cd caffeinate-meta
+scripts/build-app.sh                       # → .build/app/release/caffeinate-meta.app
+cp -R .build/app/release/caffeinate-meta.app /Applications/
+open /Applications/caffeinate-meta.app
+```
+
+A cup appears in the menu bar. The app starts the service inside its bundle (`Contents/MacOS/caffeinate-metad`) and stops it when you quit. If a service is already running (for example from `brew services`), the app uses that one instead and leaves it alone.
+
+| Icon | Meaning |
+|---|---|
+| Filled cup | Keeping the Mac awake: an agent is working, or something holds it |
+| Empty cup | Sleeping normally |
+| Pause circle | Paused: the Mac sleeps normally whatever is working |
+| Dimmed cup | The service isn't running yet (the app restarts it if it crashes) |
+
+The menu shows which agents are working, every hold (with a **Release** button each), **Keep Awake for 1 Hour**, **Pause for 1 Hour** / **Resume**, **Start at Login**, and **Copy Status as JSON**. **Keep Running with Lid Closed** is shown but disabled until the privileged helper exists.
+
+The bundle is signed ad hoc, which is enough to run it on the Mac that built it. To use it elsewhere it needs a Developer ID signature and notarization; see [App/README.md](App/README.md).
+
+### Service and CLI only
+
+```sh
 swift build -c release
 cp .build/release/caffeinate-meta .build/release/caffeinate-metad /usr/local/bin/
 caffeinate-metad &          # or run it under launchd
@@ -38,11 +61,14 @@ caffeinate-meta status           # awake or not, and which agents are working
 caffeinate-meta scan             # check detection without the service
 caffeinate-meta doctor           # power, lid, thermal, config, service
 
-caffeinate-meta hold build --ttl 2h --reason "long build"   # keep awake by hand
+caffeinate-meta hold build --ttl 2h --reason "long build"   # keep awake by hand (at most 4h)
 caffeinate-meta release build
+
+caffeinate-meta pause 2h         # let the Mac sleep normally for a while (at most 24h)
+caffeinate-meta resume
 ```
 
-Check what's holding the Mac awake at any time with `pmset -g assertions`.
+Check what's holding the Mac awake at any time with `pmset -g assertions`. The service logs to stderr; the menu-bar app sends it to `~/Library/Logs/caffeinate-meta/service.log`.
 
 ## Configure
 
@@ -54,9 +80,12 @@ Optional `~/.config/caffeinate-meta/config.json`; every key is optional:
   "idleGraceSeconds": 90,
   "scanIntervalSeconds": 2,
   "extraAgents": [{ "id": "goose", "displayName": "Goose", "names": ["goose"] }],
+  "includeBuiltInAgents": true,
   "wake": { "minimumBatteryPercent": 10 }
 }
 ```
+
+Set `includeBuiltInAgents` to `false` to watch only `extraAgents`.
 
 ## Closing the lid
 
@@ -73,6 +102,16 @@ Unlike an assertion, this stays on if the process that set it crashes, which cou
 
 - Let the display sleep. Avoid `caffeinate -d`.
 - Lower brightness and unplug external drives before closing the lid.
+
+## Testing
+
+```sh
+swift test                 # unit tests: policy, leases, detection, protocol, menu states
+scripts/e2e.sh             # real service + CLI + hooks, checked against `pmset -g assertions`
+scripts/e2e-app.sh         # real menu-bar app: clicks its menu, crashes and restarts the service
+```
+
+The end-to-end scripts use their own socket, config and log in a temp directory and their own fake agents, so they don't touch an installed service, your hooks or login items. They never run `sudo` or change `pmset` settings, and they check that every assertion is released and every process they started has exited. `e2e-app.sh` needs a logged-in GUI session and saves its menu drawings and report to `.context/e2e-app/`.
 
 ## Contributing
 

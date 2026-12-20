@@ -17,7 +17,11 @@ struct Status: ParsableCommand {
             return
         }
 
-        let state = status.assertionHeld ? "Keeping the Mac awake" : "Normal sleep"
+        let state = if let until = status.pausedUntil {
+            "Paused for \(MenuPresentation.remaining(until.timeIntervalSinceNow))"
+        } else {
+            status.assertionHeld ? "Keeping the Mac awake" : "Normal sleep"
+        }
         print("\(state): \(status.decision.reason)")
         print("Power: \(describe(status.power)) · lid \(status.lid.rawValue) · thermal \(status.thermal)")
 

@@ -24,6 +24,20 @@ public enum Paths {
             .appendingPathComponent(".config/caffeinate-meta/config.json")
     }
 
+    /// Where the menu-bar app sends the output of the service it starts.
+    /// Override with `CAFFEINATE_META_LOG`.
+    public static var serviceLog: URL {
+        if let override = ProcessInfo.processInfo.environment["CAFFEINATE_META_LOG"], !override.isEmpty {
+            return URL(fileURLWithPath: override)
+        }
+        return FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Logs/caffeinate-meta/service.log")
+    }
+
+    /// Set by the menu-bar app on the service it starts: the service exits when
+    /// that process does, so quitting or crashing the app never leaves it behind.
+    public static let parentPIDVariable = "CAFFEINATE_META_PARENT_PID"
+
     public static func ensureDirectory(forSocket socketPath: String) throws {
         let directory = URL(fileURLWithPath: socketPath).deletingLastPathComponent()
         try FileManager.default.createDirectory(

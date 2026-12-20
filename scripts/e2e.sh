@@ -2,7 +2,7 @@
 # End-to-end test of the service, CLI and hooks, using the real binaries, the
 # real IOKit assertion and `pmset -g assertions` to check it.
 #
-# Usage: scripts/e2e.sh            (builds debug first; set SKIP_BUILD=1 to skip)
+# Usage: scripts/e2e.sh [debug|release]   (default: debug; builds first unless SKIP_BUILD=1)
 #
 # Isolated and reversible:
 # - its own socket, config and log in a temp directory (never the user's service,
@@ -14,10 +14,12 @@
 #   checks that SleepDisabled is the same at the end as at the start.
 set -euo pipefail
 
+config="${1:-debug}"
+case "$config" in debug|release) ;; *) echo "usage: $0 [debug|release]" >&2; exit 64 ;; esac
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
-[[ "${SKIP_BUILD:-}" == 1 ]] || swift build >/dev/null
-bin="$(swift build --show-bin-path)"
+[[ "${SKIP_BUILD:-}" == 1 ]] || swift build -c "$config" >/dev/null
+bin="$(swift build -c "$config" --show-bin-path)"
 cli="$bin/caffeinate-meta"
 daemon="$bin/caffeinate-metad"
 
@@ -105,7 +107,7 @@ start_fixture() {  # start_fixture <name> <mode>; sets fixture_pid
 cc -O0 -o "$tmp/cm-e2e-busy" scripts/fixtures/fake-agent.c
 cp "$tmp/cm-e2e-busy" "$tmp/cm-e2e-idle"
 sleep_disabled_before="$(sleep_disabled)"
-echo "Binaries: $bin"
+echo "Binaries: $bin ($config)"
 echo "Scratch:  $tmp"
 echo "SleepDisabled before: ${sleep_disabled_before:-unknown}"
 

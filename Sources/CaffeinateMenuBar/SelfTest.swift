@@ -259,16 +259,25 @@ final class SelfTest {
         }
 
         var opened: [String] = []
-        controller.onMenuOpened = { [weak self] menu in
-            guard self != nil else { return }
-            opened = NSApp.windows
+        func menuWindows() -> [String] {
+            NSApp.windows
                 .filter { $0.isVisible && $0 !== button.window && $0.level.rawValue >= NSWindow.Level.popUpMenu.rawValue }
                 .map { "\(Int($0.frame.width))×\(Int($0.frame.height))pt at y=\(Int($0.frame.minY))" }
-            menu.cancelTracking()
         }
-        // Closes the menu itself if the capture never runs, so the test can't hang.
+        // The menu window can take a moment to come up on a slow machine (CI VMs):
+        // look again every 0.2s for up to 3s before giving up.
+        func look(_ menu: NSMenu, attempt: Int) {
+            opened = menuWindows()
+            if opened.isEmpty, attempt < 15 {
+                RunLoop.main.schedule(after: 0.2) { look(menu, attempt: attempt + 1) }
+            } else {
+                menu.cancelTracking()
+            }
+        }
+        controller.onMenuOpened = { menu in look(menu, attempt: 0) }
+        // Closes the menu itself if the checks above never run, so the test can't hang.
         let menu = controller.menu
-        RunLoop.main.schedule(after: 3) { menu.cancelTracking() }
+        RunLoop.main.schedule(after: 5) { menu.cancelTracking() }
         button.performClick(nil)  // tracks the menu until cancelTracking()
         controller.onMenuOpened = nil
 

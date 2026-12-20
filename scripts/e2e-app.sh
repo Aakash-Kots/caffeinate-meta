@@ -12,6 +12,7 @@
 set -euo pipefail
 
 config="${1:-debug}"
+case "$config" in debug|release) ;; *) echo "usage: $0 [debug|release]" >&2; exit 64 ;; esac
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 if [[ "${SKIP_BUILD:-}" == 1 ]]; then
@@ -64,7 +65,7 @@ sleep_disabled() { pmset -g | awk '/SleepDisabled/ { print $2 }'; }
 children_named() { pgrep -P "$1" -x "$2" || true; }
 
 sleep_disabled_before="$(sleep_disabled)"
-echo "App:      $app"
+echo "App:      $app ($config)"
 echo "Scratch:  $tmp"
 echo "SleepDisabled before: ${sleep_disabled_before:-unknown}"
 check "bundle is signed and valid" codesign --verify --strict "$app"

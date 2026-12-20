@@ -107,8 +107,8 @@ Unlike an assertion, this stays on if the process that set it crashes, which cou
 
 ```sh
 swift test                 # unit tests: policy, leases, detection, protocol, menu states
-scripts/e2e.sh             # real service + CLI + hooks, checked against `pmset -g assertions`
-scripts/e2e-app.sh         # real menu-bar app: clicks its menu, crashes and restarts the service
+scripts/e2e.sh [release]       # real service + CLI + hooks, checked against `pmset -g assertions`
+scripts/e2e-app.sh [release]   # real menu-bar app: clicks its menu, crashes and restarts the service
 ```
 
 The end-to-end scripts use their own socket, config and log in a temp directory and their own fake agents, so they don't touch an installed service, your hooks or login items. They never run `sudo` or change `pmset` settings, and they check that every assertion is released and every process they started has exited. `e2e-app.sh` needs a logged-in GUI session and saves its menu drawings and report to `.context/e2e-app/`.

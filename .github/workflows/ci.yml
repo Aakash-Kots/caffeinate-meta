@@ -22,8 +22,10 @@ jobs:
         run: scripts/e2e-app.sh debug
       - name: Release build
         run: swift build -c release
-      - name: Release app bundle
-        run: scripts/build-app.sh release
+      - name: End to end, release (service, CLI, hooks)
+        run: SKIP_BUILD=1 scripts/e2e.sh release
+      - name: End to end, release (menu-bar app bundle)
+        run: scripts/e2e-app.sh release
       - name: Upload self-test report and menu drawings
         if: always()
         uses: actions/upload-artifact@v4

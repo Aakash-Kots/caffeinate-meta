@@ -25,8 +25,8 @@ CAFFEINATE_META_SOCKET=/tmp/cm-dev.sock .build/debug/caffeinate-meta status
 pmset -g assertions | grep -A1 caffeinate-meta   # confirm the assertion
 
 scripts/build-app.sh debug                    # → .build/app/debug/caffeinate-meta.app (ad-hoc signed)
-scripts/e2e.sh                                # end to end: real service + CLI + hooks vs pmset
-scripts/e2e-app.sh                            # end to end: real menu-bar app (needs a GUI session)
+scripts/e2e.sh [debug|release]                # end to end: real service + CLI + hooks vs pmset
+scripts/e2e-app.sh [debug|release]            # end to end: real menu-bar app (needs a GUI session)
 ```
 
 The e2e scripts isolate everything (temp socket/config/log, fake agents from `scripts/fixtures/`, built-in agents off) and check that no assertion or process is left behind. Run them after changing the service, protocol, supervisor or menu.

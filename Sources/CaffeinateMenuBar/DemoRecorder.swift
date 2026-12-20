@@ -120,10 +120,8 @@ final class DemoRecorder {
         await pause(1.2)
         self.action = action
         guard let button = controller.statusItem.button else { return }
-        let menu = controller.menu
-        RunLoop.main.schedule(after: 3.0) { menu.cancelTracking() }
         event("open: \(scene)")
-        button.performClick(nil)  // tracks the menu until cancelTracking()
+        button.clickAndTrackMenu(controller.menu, closingAfter: 3.0)
         event("performClick returned")
         self.action = ""
         await pause(0.4)

@@ -409,6 +409,22 @@ extension RunLoop {
     }
 }
 
+extension NSStatusBarButton {
+    /// Clicks the button and tracks its menu, closing the menu after `delay` at the latest.
+    /// Keeps cancelling until the click returns: a cancel that lands before the menu has
+    /// started tracking (a slow machine) is ignored, and the click would never return.
+    @MainActor
+    func clickAndTrackMenu(_ menu: NSMenu, closingAfter delay: TimeInterval) {
+        let cancel: @MainActor () -> Void = { menu.cancelTracking() }
+        let watchdog = Timer(fire: Date().addingTimeInterval(delay), interval: 0.5, repeats: true) { _ in
+            MainActor.assumeIsolated { cancel() }
+        }
+        RunLoop.main.add(watchdog, forMode: .common)
+        performClick(nil)  // tracks the menu until cancelTracking()
+        watchdog.invalidate()
+    }
+}
+
 extension NSFont {
     func withWeight(_ weight: NSFont.Weight) -> NSFont {
         let descriptor = fontDescriptor.addingAttributes([.traits: [NSFontDescriptor.TraitKey.weight: weight]])

@@ -431,9 +431,7 @@ final class SelfTest {
         while opened.isEmpty, attempts < 2 {
             attempts += 1
             // Closes the menu itself if the checks above never run, so the test can't hang.
-            let menu = controller.menu
-            RunLoop.main.schedule(after: 5) { menu.cancelTracking() }
-            button.performClick(nil)  // tracks the menu until cancelTracking()
+            button.clickAndTrackMenu(controller.menu, closingAfter: 5)
         }
         controller.onMenuOpened = nil
 
